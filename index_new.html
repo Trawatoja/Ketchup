@@ -1,0 +1,1222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tomato Cat Shooter - Ultimate Challenge</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: Arial, sans-serif;
+        }
+
+        .game-container {
+            position: relative;
+            background: linear-gradient(to bottom, #87CEEB, #90EE90);
+            border: 4px solid #333;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        }
+
+        canvas {
+            display: block;
+            cursor: crosshair;
+        }
+
+        #score {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.7);
+            color: #FFD700;
+            padding: 15px 25px;
+            border-radius: 10px;
+            font-size: 24px;
+            font-weight: bold;
+            z-index: 10;
+        }
+
+        .instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.7);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-size: 14px;
+            text-align: center;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="score">Cats Shot: 0</div>
+        <div class="instructions">Move mouse to aim · Left click to shoot · R to reload</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        canvas.width = 1400;
+        canvas.height = 800;
+
+        // Game variables
+        let score = 0;
+        let totalKills = 0;
+        let bossActive = false;
+        let showUpgradeScreen = false;
+        let playerHealth = 100;
+        let maxPlayerHealth = 100;
+        let catSpawnCap = 10;
+        let difficulty = 1;
+        let spawnRate = 2000;
+        const scoreDisplay = document.getElementById('score');
+        
+        // Wave system
+        let currentWave = 1;
+        let waveStartTime = Date.now();
+        let waveActive = true;
+        let shotsHit = 0;
+        let shotsMissed = 0;
+        let catComboMin = 0;
+        let shieldActive = false;
+        let shieldEndTime = 0;
+        let accuracy = 100;
+        let lastHazardSpawn = 0;
+        
+        // Weapon stats
+        const weapon = {
+            bulletSpeed: 1,
+            bulletSize: 1,
+            bulletsPerShot: 1,
+            ammo: 100,
+            maxAmmo: 100,
+            isReloading: false,
+            reloadStart: 0
+        };
+
+        // Spawn timer
+        let lastSpawnTime = Date.now();
+        
+        // Mouse position
+        let mouseX = canvas.width / 2;
+        let mouseY = canvas.height / 2;
+
+        // Player (cannon)
+        const player = {
+            x: canvas.width / 2,
+            y: canvas.height - 50,
+            width: 30,
+            height: 30,
+            angle: 0
+        };
+
+        // Arrays for game objects
+        let tomatoes = [];
+        let cats = [];
+        let particles = [];
+        let poops = [];
+        let powerups = [];
+        let obstacles = [];
+        let hazards = [];
+
+        // ===== POWER-UP CLASS =====
+        class PowerUp {
+            constructor(x, y, type) {
+                this.x = x;
+                this.y = y;
+                this.type = type; // 'health', 'shield', 'ammo', 'antiupgrade'
+                this.width = 15;
+                this.height = 15;
+                this.rotation = 0;
+                this.bobOffset = 0;
+                this.bobTime = 0;
+            }
+
+            update() {
+                this.bobTime += 0.05;
+                this.bobOffset = Math.sin(this.bobTime) * 5;
+                this.rotation += 0.05;
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x + this.width / 2, this.y + this.height / 2 + this.bobOffset);
+                ctx.rotate(this.rotation);
+
+                if (this.type === 'health') {
+                    ctx.fillStyle = '#00FF00';
+                    ctx.fillRect(-7, -7, 14, 14);
+                    ctx.fillStyle = 'white';
+                    ctx.fillRect(-3, -1, 6, 2);
+                    ctx.fillRect(-1, -3, 2, 6);
+                } else if (this.type === 'shield') {
+                    ctx.fillStyle = '#00FFFF';
+                    ctx.beginPath();
+                    ctx.ellipse(0, 0, 8, 10, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = 'white';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                } else if (this.type === 'ammo') {
+                    ctx.fillStyle = '#FF8800';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#FFFF00';
+                    ctx.font = 'bold 8px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('+20', 0, 3);
+                } else if (this.type === 'antiupgrade') {
+                    ctx.fillStyle = '#FF00FF';
+                    ctx.fillRect(-6, -6, 12, 12);
+                    ctx.fillStyle = 'white';
+                    ctx.fillText('×', -1, 5);
+                }
+
+                ctx.restore();
+            }
+
+            collidesWith(px, py, pw, ph) {
+                return this.x < px + pw && this.x + this.width > px &&
+                       this.y < py + ph && this.y + this.height > py;
+            }
+        }
+
+        // ===== OBSTACLE CLASS =====
+        class Obstacle {
+            constructor(x, y, width, height) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = height;
+            }
+
+            draw() {
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+                ctx.strokeStyle = '#654321';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(this.x, this.y, this.width, this.height);
+            }
+
+            collidesWith(x, y, w, h) {
+                return x < this.x + this.width && x + w > this.x &&
+                       y < this.y + this.height && y + h > this.y;
+            }
+        }
+
+        // ===== HAZARD CLASS =====
+        class Hazard {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.radius = 50;
+                this.life = 300; // frames
+                this.maxLife = 300;
+                this.spreadRadius = 0;
+            }
+
+            update() {
+                this.life--;
+                this.spreadRadius = (1 - this.life / this.maxLife) * this.radius;
+            }
+
+            draw() {
+                const alpha = this.life / this.maxLife;
+                ctx.fillStyle = `rgba(255, 0, 0, ${alpha * 0.6})`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.spreadRadius, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.strokeStyle = `rgba(255, 100, 0, ${alpha})`;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
+            damagesPlayer(px, py) {
+                const dx = px - this.x;
+                const dy = py - this.y;
+                return Math.sqrt(dx * dx + dy * dy) < this.spreadRadius;
+            }
+        }
+
+        // ===== CAT CLASS (ENHANCED) =====
+        class Cat {
+            constructor(size = 'small', isBoss = false, type = 'normal') {
+                this.isBoss = isBoss;
+                this.type = isBoss ? 'normal' : type;
+                this.size = isBoss ? 'boss' : size;
+                
+                const sizeMultiplier = { 'small': 1, 'medium': 1.5, 'big': 2.2, 'boss': 4 };
+                this.scale = sizeMultiplier[this.size];
+                
+                const typeHealthMult = { 'normal': 1, 'flying': 0.8, 'armored': 3, 'teleporting': 1.5 };
+                const healthMult = typeHealthMult[this.type] || 1;
+                
+                const health = { 'small': 1, 'medium': 3, 'big': 5, 'boss': 50 * difficulty };
+                this.health = Math.ceil(health[this.size] * healthMult);
+                this.maxHealth = this.health;
+                
+                const typePointsMult = { 'normal': 1, 'flying': 1.5, 'armored': 2, 'teleporting': 1.75 };
+                const pointMult = typePointsMult[this.type] || 1;
+                const points = { 'small': 1, 'medium': 3, 'big': 5, 'boss': 100 };
+                this.points = Math.ceil(points[this.size] * pointMult);
+                
+                const damage = { 'small': 1, 'medium': 2, 'big': 3, 'boss': 10 };
+                this.damage = damage[this.size] * difficulty;
+                
+                this.width = 30 * this.scale;
+                this.height = 30 * this.scale;
+                this.x = Math.random() * (canvas.width - this.width);
+                this.y = Math.random() * (canvas.height - 150 - this.height);
+                
+                const speedMult = this.type === 'flying' ? 1.5 : (this.type === 'teleporting' ? 1 : 1);
+                this.vx = isBoss ? (Math.random() - 0.5) * 1.5 * difficulty * speedMult : (Math.random() - 0.5) * 2.5 * difficulty * speedMult;
+                this.vy = isBoss ? (Math.random() - 0.5) * 1.5 * difficulty * speedMult : (Math.random() - 0.5) * 2.5 * difficulty * speedMult;
+                
+                this.wobble = Math.random() * Math.PI * 2;
+                this.timeOnMap = 0;
+                this.isAttacking = false;
+                this.lastDamageTime = 0;
+                this.lastShootTime = 0;
+                this.teleportCooldown = 0;
+                this.glitchEffect = 0;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.wobble += 0.1;
+                this.timeOnMap++;
+
+                if (this.timeOnMap > 600) {
+                    this.isAttacking = true;
+                }
+
+                // Teleporting cat behavior
+                if (this.type === 'teleporting') {
+                    this.teleportCooldown--;
+                    if (this.teleportCooldown <= 0 && Math.random() < 0.02) {
+                        this.x = Math.random() * (canvas.width - this.width);
+                        this.y = Math.random() * (canvas.height - 150 - this.height);
+                        this.teleportCooldown = 120;
+                        this.glitchEffect = 10;
+                    }
+                }
+
+                // Bounce off walls
+                if (this.x < 0 || this.x + this.width > canvas.width) {
+                    this.vx *= -1;
+                    this.x = Math.max(0, Math.min(this.x, canvas.width - this.width));
+                }
+                if (this.y < 0 || this.y + this.height > canvas.height - 50) {
+                    this.vy *= -1;
+                    this.y = Math.max(0, Math.min(this.y, canvas.height - 50 - this.height));
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+                
+                // Glitch effect for teleporting
+                if (this.glitchEffect > 0) {
+                    ctx.globalAlpha = 0.7;
+                    ctx.translate(Math.random() * 3 - 1.5, Math.random() * 3 - 1.5);
+                    this.glitchEffect--;
+                }
+
+                // Flying effect
+                if (this.type === 'flying') {
+                    this.y -= Math.sin(this.wobble) * 2;
+                }
+
+                // Attack glow
+                if (this.isAttacking) {
+                    ctx.shadowColor = 'rgba(255, 0, 0, 0.9)';
+                    ctx.shadowBlur = 20;
+                }
+                
+                // Boss glow
+                if (this.isBoss) {
+                    ctx.shadowColor = 'rgba(255, 50, 0, 0.8)';
+                    ctx.shadowBlur = 30;
+                }
+
+                ctx.scale(this.scale, this.scale);
+                
+                // Armored cat has extra shell
+                if (this.type === 'armored') {
+                    ctx.fillStyle = '#888888';
+                    ctx.beginPath();
+                    ctx.ellipse(0, 2, 12, 14, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                
+                // Back legs
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-6, 12, 3, 6, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, 12, 3, 6, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Back paws
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(-6, 18, 4, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, 18, 4, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Body
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(0, 2, 11, 12, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Belly
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(0, 4, 7, 8, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Front legs
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-5, 10, 3, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(5, 10, 3, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Front paws
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(-5, 15, 3.5, 2.5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(5, 15, 3.5, 2.5, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Tail
+                ctx.strokeStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(-8, 8);
+                ctx.quadraticCurveTo(-15 + Math.sin(this.wobble) * 4, 5 + Math.cos(this.wobble) * 5, -12, -5);
+                ctx.stroke();
+
+                // Head
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.arc(0, -10, 9, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Snout
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(0, -6, 5, 4, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Nose
+                ctx.fillStyle = '#FF69B4';
+                ctx.beginPath();
+                ctx.arc(0, -5, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Mouth
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(0, -5);
+                ctx.lineTo(0, -1);
+                ctx.stroke();
+
+                // Whiskers
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 1;
+                for (let i = -1; i <= 1; i++) {
+                    ctx.beginPath();
+                    ctx.moveTo(-2, -6 + i * 3);
+                    ctx.lineTo(-8, -5 + i * 3);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(2, -6 + i * 3);
+                    ctx.lineTo(8, -5 + i * 3);
+                    ctx.stroke();
+                }
+
+                // Ears
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-6, -18, 3.5, 5, -0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, -18, 3.5, 5, 0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Inner ears
+                ctx.fillStyle = '#FFB6C1';
+                ctx.beginPath();
+                ctx.ellipse(-6, -17, 1.5, 2.5, -0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, -17, 1.5, 2.5, 0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Eyes
+                ctx.fillStyle = this.type === 'flying' ? '#FFFF00' : '#90EE90';
+                ctx.beginPath();
+                ctx.ellipse(-4, -12, 2.5, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(4, -12, 2.5, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Pupils
+                const dx = mouseX - (this.x + this.width / 2);
+                const dy = mouseY - (this.y + this.height / 2);
+                const angle = Math.atan2(dy, dx);
+                
+                ctx.fillStyle = 'black';
+                let pupilX = -4 + Math.cos(angle) * 1;
+                let pupilY = -12 + Math.sin(angle) * 1;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 1.2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                pupilX = 4 + Math.cos(angle) * 1;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 1.2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Eye shine
+                ctx.fillStyle = 'white';
+                pupilX = -4 + Math.cos(angle) * 1 - 0.5;
+                pupilY = -12 + Math.sin(angle) * 1 - 0.5;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 0.5, 0, Math.PI * 2);
+                ctx.fill();
+                
+                pupilX = 4 + Math.cos(angle) * 1 - 0.5;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 0.5, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Health bar
+                if (this.health < this.maxHealth || this.type !== 'normal') {
+                    ctx.fillStyle = this.isBoss ? 'darkred' : 'red';
+                    ctx.fillRect(-11, -28, 22, 3);
+                    
+                    ctx.fillStyle = this.isBoss ? 'yellow' : 'lime';
+                    const healthWidth = 22 * (this.health / this.maxHealth);
+                    ctx.fillRect(-11, -28, healthWidth, 3);
+                }
+
+                // Type indicator
+                if (this.type === 'flying') {
+                    ctx.fillStyle = 'yellow';
+                    ctx.font = 'bold 6px Arial';
+                    ctx.fillText('✈', -1.5, -22);
+                } else if (this.type === 'armored') {
+                    ctx.fillStyle = 'silver';
+                    ctx.font = 'bold 6px Arial';
+                    ctx.fillText('⚔', -1.5, -22);
+                } else if (this.type === 'teleporting') {
+                    ctx.fillStyle = 'purple';
+                    ctx.font = 'bold 6px Arial';
+                    ctx.fillText('⚡', -1.5, -22);
+                }
+
+                ctx.restore();
+            }
+
+            isHitBy(tomato) {
+                return tomato.x < this.x + this.width &&
+                       tomato.x + tomato.width > this.x &&
+                       tomato.y < this.y + this.height &&
+                       tomato.y + tomato.height > this.y;
+            }
+
+            shoot(playerX, playerY) {
+                const now = Date.now();
+                const baseCooldown = this.isBoss ? 500 : 800;
+                const shootCooldown = baseCooldown / difficulty;
+                
+                if (now - this.lastShootTime > shootCooldown) {
+                    this.lastShootTime = now;
+                    const catCenterX = this.x + this.width / 2;
+                    const catCenterY = this.y + this.height / 2;
+                    
+                    if (Math.random() < 0.1) { // 10% chance of anti-upgrade poop
+                        poops.push(new Poop(catCenterX, catCenterY, playerX, playerY, true));
+                    } else {
+                        poops.push(new Poop(catCenterX, catCenterY, playerX, playerY, false));
+                    }
+                }
+            }
+        }
+
+        // ===== TOMATO CLASS =====
+        class Tomato {
+            constructor(startX, startY, targetX, targetY) {
+                this.x = startX;
+                this.y = startY;
+                this.width = 8 * weapon.bulletSize;
+                this.height = 8 * weapon.bulletSize;
+                
+                const dx = targetX - startX;
+                const dy = targetY - startY;
+                const distance = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+                
+                this.vx = (dx / distance) * 8 * weapon.bulletSpeed;
+                this.vy = (dy / distance) * 8 * weapon.bulletSpeed;
+                this.lifetime = 600;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.lifetime--;
+            }
+
+            draw() {
+                ctx.fillStyle = '#FF4500';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = '#FF6347';
+                ctx.beginPath();
+                ctx.arc(this.x - 2, this.y - 2, 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            isOffScreen() {
+                return this.x < -10 || this.x > canvas.width + 10 ||
+                       this.y < -10 || this.y > canvas.height + 10 ||
+                       this.lifetime <= 0;
+            }
+        }
+
+        // ===== POOP CLASS =====
+        class Poop {
+            constructor(startX, startY, targetX, targetY, isAntiUpgrade = false) {
+                this.x = startX;
+                this.y = startY;
+                this.width = 6;
+                this.height = 6;
+                this.isAntiUpgrade = isAntiUpgrade;
+                
+                const dx = targetX - startX;
+                const dy = targetY - startY;
+                const distance = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+                
+                this.vx = (dx / distance) * 4 * difficulty;
+                this.vy = (dy / distance) * 4 * difficulty;
+                this.lifetime = 600;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.lifetime--;
+            }
+
+            draw() {
+                if (this.isAntiUpgrade) {
+                    ctx.fillStyle = '#FF00FF';
+                } else {
+                    ctx.fillStyle = '#8B4513';
+                }
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = this.isAntiUpgrade ? '#FF99FF' : '#654321';
+                ctx.beginPath();
+                ctx.arc(this.x + 1, this.y + 1, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            isOffScreen() {
+                return this.x < -10 || this.x > canvas.width + 10 ||
+                       this.y < -10 || this.y > canvas.height + 10 ||
+                       this.lifetime <= 0;
+            }
+
+            hitsPlayer(playerX, playerY, playerWidth, playerHeight) {
+                return this.x > playerX && this.x < playerX + playerWidth &&
+                       this.y > playerY && this.y < playerY + playerHeight;
+            }
+        }
+
+        // ===== PARTICLE CLASS =====
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 6;
+                this.vy = (Math.random() - 0.5) * 6 - 2;
+                this.lifetime = 30;
+                this.color = ['#FF4500', '#FF6347', '#DC143C'][Math.floor(Math.random() * 3)];
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.2;
+                this.lifetime--;
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.globalAlpha = this.lifetime / 30;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        // ===== SPAWN FUNCTIONS =====
+        function spawnCat(size = null, type = null) {
+            if (!size) {
+                const sizes = ['small', 'medium', 'big'];
+                const weights = [0.6, 0.25, 0.15];
+                const rand = Math.random();
+                if (rand < weights[0]) {
+                    size = sizes[0];
+                } else if (rand < weights[0] + weights[1]) {
+                    size = sizes[1];
+                } else {
+                    size = sizes[2];
+                }
+            }
+            if (!type && Math.random() < difficulty * 0.1) {
+                const types = ['flying', 'armored', 'teleporting'];
+                type = types[Math.floor(Math.random() * types.length)];
+            }
+            cats.push(new Cat(size, false, type || 'normal'));
+        }
+
+        function spawnMiniBoss() {
+            cats.push(new Cat('big', false, 'armored'));
+            cats.push(new Cat('big', false, 'flying'));
+        }
+
+        function spawnPowerUp(x, y) {
+            const types = ['health', 'ammo', 'shield', 'antiupgrade'];
+            const weights = [0.5, 0.3, 0.15, 0.05];
+            const rand = Math.random();
+            let type;
+            if (rand < weights[0]) type = types[0];
+            else if (rand < weights[0] + weights[1]) type = types[1];
+            else if (rand < weights[0] + weights[1] + weights[2]) type = types[2];
+            else type = types[3];
+            
+            powerups.push(new PowerUp(x, y, type));
+        }
+
+        function spawnObstacles() {
+            for (let i = 0; i < 2 + Math.floor(difficulty); i++) {
+                const w = 40 + Math.random() * 60;
+                const h = 20 + Math.random() * 40;
+                const x = Math.random() * (canvas.width - w);
+                const y = 100 + Math.random() * (canvas.height - 150 - h);
+                obstacles.push(new Obstacle(x, y, w, h));
+            }
+        }
+
+        function spawnHazard() {
+            const x = Math.random() * canvas.width;
+            const y = 100 + Math.random() * (canvas.height - 150);
+            hazards.push(new Hazard(x, y));
+        }
+
+        function spawnInitialObstacles() {
+            for (let i = 0; i < 3; i++) {
+                spawnObstacles();
+            }
+        }
+
+        // Initial cats
+        for (let i = 0; i < 3; i++) {
+            spawnCat();
+        }
+        spawnInitialObstacles();
+
+        // ===== MOUSE / KEYBOARD EVENTS =====
+        document.addEventListener('mousemove', (e) => {
+            if (playerHealth <= 0) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+
+            const dx = mouseX - player.x;
+            const dy = mouseY - player.y;
+            player.angle = Math.atan2(dy, dx);
+        });
+
+        document.addEventListener('click', (e) => {
+            if (playerHealth <= 0 || weapon.isReloading) return;
+            
+            if (showUpgradeScreen) {
+                const rect = canvas.getBoundingClientRect();
+                const clickX = e.clientX - rect.left;
+                const clickY = e.clientY - rect.top;
+                
+                const buttonY = canvas.height / 2 + 40;
+                const buttonWidth = 180;
+                const buttonHeight = 60;
+                
+                if (clickX > 80 && clickX < 80 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletSpeed *= 1.5;
+                    showUpgradeScreen = false;
+                } else if (clickX > 300 && clickX < 300 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletSize *= 1.5;
+                    showUpgradeScreen = false;
+                } else if (clickX > 520 && clickX < 520 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletsPerShot = Math.min(weapon.bulletsPerShot * 2, 16);
+                    showUpgradeScreen = false;
+                }
+            } else {
+                if (weapon.ammo <= 0) return;
+                
+                const shootX = player.x + Math.cos(player.angle) * 15;
+                const shootY = player.y + Math.sin(player.angle) * 15;
+                
+                if (weapon.bulletsPerShot === 1) {
+                    tomatoes.push(new Tomato(shootX, shootY, mouseX, mouseY));
+                    shotsHit++;
+                } else {
+                    const spread = 0.3;
+                    for (let i = 0; i < weapon.bulletsPerShot; i++) {
+                        const offset = -spread * (weapon.bulletsPerShot - 1) / 2 + spread * i;
+                        const dx = mouseX - shootX;
+                        const dy = mouseY - shootY;
+                        const baseAngle = Math.atan2(dy, dx);
+                        const targetX = shootX + Math.cos(baseAngle + offset) * 1000;
+                        const targetY = shootY + Math.sin(baseAngle + offset) * 1000;
+                        tomatoes.push(new Tomato(shootX, shootY, targetX, targetY));
+                        shotsHit++;
+                    }
+                }
+                
+                weapon.ammo -= weapon.bulletsPerShot;
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'r' || e.key === 'R') {
+                if (!weapon.isReloading && weapon.ammo < weapon.maxAmmo) {
+                    weapon.isReloading = true;
+                    weapon.reloadStart = Date.now();
+                }
+            }
+        });
+
+        // ===== MAIN UPDATE LOOP =====
+        function update() {
+            if (playerHealth <= 0 || showUpgradeScreen) {
+                return;
+            }
+
+            // Handle reload
+            if (weapon.isReloading) {
+                if (Date.now() - weapon.reloadStart > 1000) {
+                    weapon.ammo = weapon.maxAmmo;
+                    weapon.isReloading = false;
+                }
+                return;
+            }
+
+            // Wave management
+            const waveElapsed = (Date.now() - waveStartTime) / 1000;
+            if (waveElapsed > 30) {
+                currentWave++;
+                waveStartTime = Date.now();
+                spawnObstacles();
+                if (currentWave % 3 === 0) {
+                    spawnMiniBoss();
+                }
+            }
+
+            // Spawn cats
+            const now = Date.now();
+            if (now - lastSpawnTime > spawnRate && cats.length < catSpawnCap) {
+                spawnCat();
+                lastSpawnTime = now;
+            }
+
+            // Spawn hazards
+            if (now - lastHazardSpawn > 5000 && Math.random() < 0.3) {
+                spawnHazard();
+                lastHazardSpawn = now;
+            }
+
+            // Update tomatoes
+            for (let i = tomatoes.length - 1; i >= 0; i--) {
+                tomatoes[i].update();
+
+                let hit = false;
+                for (let j = cats.length - 1; j >= 0; j--) {
+                    if (cats[j].isHitBy(tomatoes[i])) {
+                        cats[j].health--;
+                        
+                        for (let k = 0; k < 5; k++) {
+                            particles.push(new Particle(tomatoes[i].x, tomatoes[i].y));
+                        }
+                        
+                        tomatoes.splice(i, 1);
+                        hit = true;
+                        
+                        if (cats[j].health <= 0) {
+                            totalKills++;
+                            catComboMin++;
+                            score += cats[j].points;
+                            scoreDisplay.textContent = `Cats Shot: ${score}`;
+                            
+                            spawnPowerUp(cats[j].x + cats[j].width / 2, cats[j].y + cats[j].height / 2);
+                            
+                            if (totalKills % 25 === 0 && !bossActive) {
+                                bossActive = true;
+                                cats.push(new Cat('small', true));
+                            }
+                            
+                            for (let k = 0; k < 20; k++) {
+                                particles.push(new Particle(cats[j].x + cats[j].width / 2, cats[j].y + cats[j].height / 2));
+                            }
+                            
+                            if (cats[j].isBoss) {
+                                bossActive = false;
+                                showUpgradeScreen = true;
+                                catSpawnCap *= 2;
+                                difficulty += 0.2;
+                                spawnRate *= 0.5;
+                            }
+                            
+                            cats.splice(j, 1);
+                        }
+                        break;
+                    }
+                }
+                
+                if (!hit && tomatoes[i] && tomatoes[i].isOffScreen()) {
+                    shotsMissed++;
+                    tomatoes.splice(i, 1);
+                }
+            }
+
+            // Update cats
+            cats.forEach(cat => cat.update());
+
+            // Cat attacks
+            cats.forEach(cat => {
+                if (cat.isAttacking) {
+                    cat.shoot(player.x + player.width / 2, player.y + player.height / 2);
+                }
+            });
+
+            // Update poops
+            for (let i = poops.length - 1; i >= 0; i--) {
+                poops[i].update();
+                
+                if (poops[i].hitsPlayer(player.x, player.y, player.width, player.height)) {
+                    if (poops[i].isAntiUpgrade) {
+                        weapon.bulletSpeed = Math.max(0.5, weapon.bulletSpeed / 1.3);
+                        weapon.bulletSize = Math.max(0.5, weapon.bulletSize / 1.3);
+                    } else if (!shieldActive) {
+                        playerHealth -= 1;
+                    }
+                    poops.splice(i, 1);
+                } else if (poops[i].isOffScreen()) {
+                    poops.splice(i, 1);
+                }
+            }
+
+            // Update power-ups
+            for (let i = powerups.length - 1; i >= 0; i--) {
+                powerups[i].update();
+                
+                if (powerups[i].collidesWith(player.x, player.y, player.width, player.height)) {
+                    const type = powerups[i].type;
+                    if (type === 'health') {
+                        playerHealth = Math.min(playerHealth + 25, maxPlayerHealth);
+                    } else if (type === 'shield') {
+                        shieldActive = true;
+                        shieldEndTime = Date.now() + 5000;
+                    } else if (type === 'ammo') {
+                        weapon.ammo = Math.min(weapon.ammo + 20, weapon.maxAmmo);
+                    }
+                    powerups.splice(i, 1);
+                }
+            }
+
+            // Shield timer
+            if (shieldActive && Date.now() > shieldEndTime) {
+                shieldActive = false;
+            }
+
+            // Update hazards
+            for (let i = hazards.length - 1; i >= 0; i--) {
+                hazards[i].update();
+                
+                if (hazards[i].damagesPlayer(player.x + player.width / 2, player.y + player.height / 2)) {
+                    if (!shieldActive) {
+                        playerHealth -= 0.5;
+                    }
+                }
+                
+                if (hazards[i].life <= 0) {
+                    hazards.splice(i, 1);
+                }
+            }
+
+            // Update particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                if (particles[i].lifetime <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+
+            // Accuracy calculation
+            const totalShots = shotsHit + shotsMissed;
+            accuracy = totalShots > 0 ? Math.round((shotsHit / totalShots) * 100) : 100;
+            
+            // Accuracy penalty
+            if (accuracy < 30 && totalShots > 10) {
+                catSpawnCap = Math.max(5, catSpawnCap * 0.95);
+            }
+        }
+
+        // ===== MAIN DRAW FUNCTION =====
+        function draw() {
+            if (playerHealth <= 0) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 50px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 40);
+                
+                ctx.font = '30px Arial';
+                ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 40);
+                ctx.fillText(`Wave: ${currentWave}`, canvas.width / 2, canvas.height / 2 + 80);
+                
+                ctx.font = '20px Arial';
+                ctx.fillText('Refresh page to play again', canvas.width / 2, canvas.height / 2 + 140);
+                return;
+            }
+            
+            ctx.fillStyle = 'rgba(135, 206, 235, 0.8)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#228B22';
+            ctx.fillRect(0, canvas.height - 30, canvas.width, 30);
+
+            // Draw obstacles
+            obstacles.forEach(obs => obs.draw());
+
+            // Draw hazards
+            hazards.forEach(hazard => hazard.draw());
+
+            // Draw cats
+            cats.forEach(cat => cat.draw());
+
+            // Draw tomatoes
+            tomatoes.forEach(tomato => tomato.draw());
+
+            // Draw poops
+            poops.forEach(poop => poop.draw());
+
+            // Draw power-ups
+            powerups.forEach(pu => pu.draw());
+
+            // Draw particles
+            particles.forEach(particle => particle.draw());
+
+            // Draw player
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            
+            if (shieldActive) {
+                ctx.strokeStyle = 'rgba(0, 255, 255, 0.6)';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(0, 0, 20, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            
+            ctx.fillStyle = '#333';
+            ctx.beginPath();
+            ctx.arc(0, 0, 10, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = '#555';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(player.angle) * 20, Math.sin(player.angle) * 20);
+            ctx.stroke();
+
+            ctx.fillStyle = '#666';
+            ctx.beginPath();
+            ctx.arc(Math.cos(player.angle) * 20, Math.sin(player.angle) * 20, 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+
+            // Draw HUD
+            const healthPercent = Math.max(0, playerHealth / maxPlayerHealth);
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillRect(canvas.width - 220, canvas.height - 50, 200, 40);
+            
+            ctx.fillStyle = healthPercent > 0.5 ? '#00FF00' : (healthPercent > 0.25 ? '#FFFF00' : '#FF0000');
+            ctx.fillRect(canvas.width - 218, canvas.height - 48, 196 * healthPercent, 16);
+            
+            ctx.fillStyle = 'white';
+            ctx.font = 'bold 12px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(`HP: ${Math.max(0, Math.floor(playerHealth))}/${maxPlayerHealth}`, canvas.width - 120, canvas.height - 32);
+
+            // Draw ammo
+            ctx.fillStyle = 'orange';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'left';
+            ctx.fillText(`Ammo: ${weapon.ammo}/${weapon.maxAmmo}`, 20, 75);
+            
+            if (weapon.isReloading) {
+                ctx.fillStyle = 'red';
+                ctx.fillText('RELOADING...', 20, 95);
+            }
+
+            // Draw wave
+            ctx.fillStyle = 'yellow';
+            ctx.font = 'bold 16px Arial';
+            ctx.fillText(`Wave: ${currentWave}`, 20, 115);
+
+            // Draw difficulty
+            ctx.fillStyle = 'rgba(255, 255, 0, 0.8)';
+            ctx.font = 'bold 16px Arial';
+            ctx.fillText(`Difficulty: ${difficulty.toFixed(1)}x`, 20, 135);
+
+            // Draw accuracy
+            ctx.fillStyle = accuracy < 30 ? '#FF0000' : (accuracy < 50 ? '#FFFF00' : '#00FF00');
+            ctx.font = 'bold 12px Arial';
+            ctx.fillText(`Accuracy: ${accuracy}%`, 20, 155);
+
+            // Draw combo
+            if (catComboMin > 1) {
+                ctx.fillStyle = '#FF00FF';
+                ctx.font = 'bold 18px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`COMBO x${catComboMin}`, canvas.width / 2, 50);
+            }
+
+            // Draw shield indicator
+            if (shieldActive) {
+                ctx.fillStyle = '#00FFFF';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚔ SHIELD ACTIVE ⚔', canvas.width / 2, canvas.height - 60);
+            }
+
+            // Draw wave progress
+            const wavePercent = ((Date.now() - waveStartTime) / 1000) / 30;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.fillRect(20, canvas.height - 80, 200, 15);
+            ctx.fillStyle = '#00FF00';
+            ctx.fillRect(20, canvas.height - 80, 200 * Math.min(wavePercent, 1), 15);
+            ctx.fillStyle = 'white';
+            ctx.font = 'bold 10px Arial';
+            ctx.textAlign = 'left';
+            ctx.fillText(`Wave Time: ${Math.floor(30 - waveElapsed)}s`, 20, canvas.height - 62);
+
+            // Draw upgrade screen
+            if (showUpgradeScreen) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 40px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('BOSS DEFEATED!', canvas.width / 2, 80);
+                ctx.fillText('Choose an Upgrade:', canvas.width / 2, 140);
+                
+                const buttonY = canvas.height / 2 + 40;
+                const buttonWidth = 180;
+                const buttonHeight = 60;
+                
+                ctx.fillStyle = '#FF6B6B';
+                ctx.fillRect(80, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(80, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚡ SPEED', 170, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('+50% Speed', 170, buttonY + 45);
+                
+                ctx.fillStyle = '#4ECDC4';
+                ctx.fillRect(300, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(300, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('⭕ SIZE', 390, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('+50% Size', 390, buttonY + 45);
+                
+                ctx.fillStyle = '#95E1D3';
+                ctx.fillRect(520, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(520, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('X2 BULLETS', 610, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('Dual Shot', 610, buttonY + 45);
+            }
+        }
+
+        // ===== GAME LOOP =====
+        let waveElapsed = 0;
+        function gameLoop() {
+            waveElapsed = (Date.now() - waveStartTime) / 1000;
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        gameLoop();
+    </script>
+</body>
+</html>

@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tomato Cat Shooter</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: Arial, sans-serif;
+        }
+
+        .game-container {
+            position: relative;
+            background: linear-gradient(to bottom, #87CEEB, #90EE90);
+            border: 4px solid #333;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        }
+
+        canvas {
+            display: block;
+            cursor: crosshair;
+        }
+
+        #score {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.7);
+            color: #FFD700;
+            padding: 15px 25px;
+            border-radius: 10px;
+            font-size: 24px;
+            font-weight: bold;
+            z-index: 10;
+        }
+
+        .instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.7);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-size: 14px;
+            text-align: center;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="score">Cats Shot: 0</div>
+        <div class="instructions">Move mouse to aim · Left click to shoot tomatoes</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        canvas.width = 1400;
+        canvas.height = 800;
+
+        // Game variables
+        let score = 0;
+        let totalKills = 0;
+        let bossActive = false;
+        let showUpgradeScreen = false;
+        let playerHealth = 100;
+        let maxPlayerHealth = 100;
+        let catSpawnCap = 10;
+        let difficulty = 0.5;
+        let spawnRate = 2000;
+        const scoreDisplay = document.getElementById('score');
+        
+        // Wave system
+        let currentWave = 1;
+        let waveTimer = 30;
+        let waveStartTime = 0;
+        let shotsHit = 0;
+        let shotsMissed = 0;
+        let catCombo = 0;
+        let shieldActive = false;
+        let shieldTimer = 0;
+        
+        // Weapon stats
+        const weapon = {
+            bulletSpeed: 1,
+            bulletSize: 1,
+            bulletsPerShot: 1,
+            ammo: 100,
+            maxAmmo: 100,
+            isReloading: false,
+            reloadTime: 1000,
+            reloadStart: 0
+        };
+
+        // Spawn timer
+        let lastSpawnTime = Date.now();
+        
+        // Mouse position
+        let mouseX = canvas.width / 2;
+        let mouseY = canvas.height / 2;
+
+        // Player (cannon)
+        const player = {
+            x: canvas.width / 2,
+            y: canvas.height - 50,
+            width: 30,
+            height: 30,
+            angle: 0
+        };
+
+        // Arrays for game objects
+        let tomatoes = [];
+        let cats = [];
+        let particles = [];
+        let poops = [];
+        let powerups = [];
+        let obstacles = [];
+        let hazards = [];
+        let miniBosses = [];
+
+        // Cat class
+        class Cat {
+            constructor(size = 'small', isBoss = false) {
+                this.isBoss = isBoss;
+                
+                // Size: 'small', 'medium', 'big' or 'boss'
+                this.size = isBoss ? 'boss' : size;
+                
+                // Set size multiplier
+                const sizeMultiplier = {
+                    'small': 1,
+                    'medium': 1.5,
+                    'big': 2.2,
+                    'boss': 4
+                };
+                this.scale = sizeMultiplier[this.size];
+                
+                // Health based on size
+                const health = {
+                    'small': 1,
+                    'medium': 3,
+                    'big': 5,
+                    'boss': 50 * difficulty
+                };
+                this.health = Math.ceil(health[this.size]);
+                this.maxHealth = Math.ceil(health[this.size]);
+                
+                // Points for killing
+                const points = {
+                    'small': 1,
+                    'medium': 3,
+                    'big': 5,
+                    'boss': 100
+                };
+                this.points = points[this.size];
+                
+                // Damage dealt to player
+                const damage = {
+                    'small': 1,
+                    'medium': 2,
+                    'big': 3,
+                    'boss': 10
+                };
+                this.damage = damage[this.size] * difficulty;
+                
+                this.width = 30 * this.scale;
+                this.height = 30 * this.scale;
+                this.x = Math.random() * (canvas.width - this.width);
+                this.y = Math.random() * (canvas.height - 100 - this.height);
+                this.vx = isBoss ? (Math.random() - 0.5) * 1.5 * difficulty : (Math.random() - 0.5) * 2.5 * difficulty;
+                this.vy = isBoss ? (Math.random() - 0.5) * 1.5 * difficulty : (Math.random() - 0.5) * 2.5 * difficulty;
+                this.wobble = Math.random() * Math.PI * 2;
+                this.timeOnMap = 0;
+                this.isAttacking = false;
+                this.lastDamageTime = 0;
+                this.lastShootTime = 0;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.wobble += 0.1;
+                this.timeOnMap++;
+
+                // Check if cat should be attacking
+                if (this.timeOnMap > 600) { // 10 seconds at 60fps
+                    this.isAttacking = true;
+                }
+
+                // Bounce off walls
+                if (this.x < 0 || this.x + this.width > canvas.width) {
+                    this.vx *= -1;
+                    this.x = Math.max(0, Math.min(this.x, canvas.width - this.width));
+                }
+                if (this.y < 0 || this.y + this.height > canvas.height - 50) {
+                    this.vy *= -1;
+                    this.y = Math.max(0, Math.min(this.y, canvas.height - 50 - this.height));
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+                
+                // Attack glow effect
+                if (this.isAttacking) {
+                    ctx.shadowColor = 'rgba(255, 0, 0, 0.9)';
+                    ctx.shadowBlur = 20;
+                    ctx.shadowOffsetX = 0;
+                    ctx.shadowOffsetY = 0;
+                }
+                
+                // Boss glow effect
+                if (this.isBoss) {
+                    ctx.shadowColor = 'rgba(255, 50, 0, 0.8)';
+                    ctx.shadowBlur = 30;
+                    ctx.shadowOffsetX = 0;
+                    ctx.shadowOffsetY = 0;
+                }
+                
+                ctx.scale(this.scale, this.scale);
+                
+                // Back legs
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-6, 12, 3, 6, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, 12, 3, 6, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Back paws
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(-6, 18, 4, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, 18, 4, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Body (main)
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(0, 2, 11, 12, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Belly (lighter)
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(0, 4, 7, 8, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Front legs
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-5, 10, 3, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(5, 10, 3, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Front paws
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(-5, 15, 3.5, 2.5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(5, 15, 3.5, 2.5, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Tail (animated)
+                ctx.strokeStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(-8, 8);
+                ctx.quadraticCurveTo(-15 + Math.sin(this.wobble) * 4, 5 + Math.cos(this.wobble) * 5, -12, -5);
+                ctx.stroke();
+
+                // Head (orange)
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.arc(0, -10, 9, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Snout
+                ctx.fillStyle = this.isBoss ? '#FF3300' : '#FFB347';
+                ctx.beginPath();
+                ctx.ellipse(0, -6, 5, 4, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Nose
+                ctx.fillStyle = '#FF69B4';
+                ctx.beginPath();
+                ctx.arc(0, -5, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Mouth line
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(0, -5);
+                ctx.lineTo(0, -1);
+                ctx.stroke();
+
+                // Whiskers
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 1;
+                for (let i = -1; i <= 1; i++) {
+                    ctx.beginPath();
+                    ctx.moveTo(-2, -6 + i * 3);
+                    ctx.lineTo(-8, -5 + i * 3);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(2, -6 + i * 3);
+                    ctx.lineTo(8, -5 + i * 3);
+                    ctx.stroke();
+                }
+
+                // Ears
+                ctx.fillStyle = this.isBoss ? '#CC2200' : '#FF8C00';
+                ctx.beginPath();
+                ctx.ellipse(-6, -18, 3.5, 5, -0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, -18, 3.5, 5, 0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Inner ears
+                ctx.fillStyle = '#FFB6C1';
+                ctx.beginPath();
+                ctx.ellipse(-6, -17, 1.5, 2.5, -0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(6, -17, 1.5, 2.5, 0.3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Eyes
+                ctx.fillStyle = this.isBoss ? '#FF0000' : '#90EE90';
+                ctx.beginPath();
+                ctx.ellipse(-4, -12, 2.5, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(4, -12, 2.5, 3, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Pupils (looking at mouse)
+                const dx = mouseX - (this.x + this.width / 2);
+                const dy = mouseY - (this.y + this.height / 2);
+                const angle = Math.atan2(dy, dx);
+                
+                ctx.fillStyle = 'black';
+                let pupilX = -4 + Math.cos(angle) * 1;
+                let pupilY = -12 + Math.sin(angle) * 1;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 1.2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                pupilX = 4 + Math.cos(angle) * 1;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 1.2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Eye shine
+                ctx.fillStyle = 'white';
+                pupilX = -4 + Math.cos(angle) * 1 - 0.5;
+                pupilY = -12 + Math.sin(angle) * 1 - 0.5;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 0.5, 0, Math.PI * 2);
+                ctx.fill();
+                
+                pupilX = 4 + Math.cos(angle) * 1 - 0.5;
+                ctx.beginPath();
+                ctx.arc(pupilX, pupilY, 0.5, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Health bar background
+                ctx.shadowColor = 'none';
+                if (this.health < this.maxHealth) {
+                    ctx.fillStyle = this.isBoss ? 'darkred' : 'red';
+                    ctx.fillRect(-11, -28, 22, 3);
+                    
+                    // Health bar foreground
+                    ctx.fillStyle = this.isBoss ? 'yellow' : 'lime';
+                    const healthWidth = 22 * (this.health / this.maxHealth);
+                    ctx.fillRect(-11, -28, healthWidth, 3);
+                }
+
+                ctx.restore();
+            }
+
+            isHitBy(tomato) {
+                return tomato.x < this.x + this.width &&
+                       tomato.x + tomato.width > this.x &&
+                       tomato.y < this.y + this.height &&
+                       tomato.y + tomato.height > this.y;
+            }
+
+            shoot(playerX, playerY) {
+                const now = Date.now();
+                const baseCooldown = this.isBoss ? 500 : 800; // Boss shoots faster
+                const shootCooldown = baseCooldown / difficulty; // Scale with difficulty
+                
+                if (now - this.lastShootTime > shootCooldown) {
+                    this.lastShootTime = now;
+                    const catCenterX = this.x + this.width / 2;
+                    const catCenterY = this.y + this.height / 2;
+                    poops.push(new Poop(catCenterX, catCenterY, playerX, playerY));
+                }
+            }
+        }
+
+        // Tomato class
+        class Tomato {
+            constructor(startX, startY, targetX, targetY) {
+                this.x = startX;
+                this.y = startY;
+                this.width = 8 * weapon.bulletSize;
+                this.height = 8 * weapon.bulletSize;
+                
+                const dx = targetX - startX;
+                const dy = targetY - startY;
+                const distance = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+                
+                this.vx = (dx / distance) * 8;
+                this.vy = (dy / distance) * 8;
+                this.lifetime = 600; // frames
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.lifetime--;
+            }
+
+            draw() {
+                ctx.fillStyle = '#FF4500';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Shine
+                ctx.fillStyle = '#FF6347';
+                ctx.beginPath();
+                ctx.arc(this.x - 2, this.y - 2, 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            isOffScreen() {
+                return this.x < -10 || this.x > canvas.width + 10 ||
+                       this.y < -10 || this.y > canvas.height + 10 ||
+                       this.lifetime <= 0;
+            }
+        }
+
+        // Poop class - cat projectile
+        class Poop {
+            constructor(startX, startY, targetX, targetY) {
+                this.x = startX;
+                this.y = startY;
+                this.width = 6;
+                this.height = 6;
+                
+                const dx = targetX - startX;
+                const dy = targetY - startY;
+                const distance = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
+                
+                this.vx = (dx / distance) * 4 * difficulty;
+                this.vy = (dy / distance) * 4 * difficulty;
+                this.lifetime = 600; // frames
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.lifetime--;
+            }
+
+            draw() {
+                ctx.fillStyle = '#8B4513';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Darker bit
+                ctx.fillStyle = '#654321';
+                ctx.beginPath();
+                ctx.arc(this.x + 1, this.y + 1, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            isOffScreen() {
+                return this.x < -10 || this.x > canvas.width + 10 ||
+                       this.y < -10 || this.y > canvas.height + 10 ||
+                       this.lifetime <= 0;
+            }
+
+            hitsPlayer(playerX, playerY, playerWidth, playerHeight) {
+                return this.x > playerX && this.x < playerX + playerWidth &&
+                       this.y > playerY && this.y < playerY + playerHeight;
+            }
+        }
+
+        // Particle class for explosion effect
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 6;
+                this.vy = (Math.random() - 0.5) * 6 - 2;
+                this.lifetime = 30;
+                this.color = ['#FF4500', '#FF6347', '#DC143C'][Math.floor(Math.random() * 3)];
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.2; // gravity
+                this.lifetime--;
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.globalAlpha = this.lifetime / 30;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        // Spawn initial cats
+        function spawnCat(size = null) {
+            // Randomly choose size if not specified
+            if (!size) {
+                const sizes = ['small', 'medium', 'big'];
+                const weights = [0.6, 0.25, 0.15]; // 60% small, 25% medium, 15% big
+                const rand = Math.random();
+                if (rand < weights[0]) {
+                    size = sizes[0];
+                } else if (rand < weights[0] + weights[1]) {
+                    size = sizes[1];
+                } else {
+                    size = sizes[2];
+                }
+            }
+            cats.push(new Cat(size));
+        }
+
+        // Spawn cats periodically (now handled in update loop)
+        // Initial cats
+        for (let i = 0; i < 3; i++) {
+            spawnCat();
+        }
+
+        // Mouse movement
+        document.addEventListener('mousemove', (e) => {
+            if (playerHealth <= 0) {
+                return; // Don't process movement if dead
+            }
+            
+            const rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+
+            // Calculate angle for cannon
+            const dx = mouseX - player.x;
+            const dy = mouseY - player.y;
+            player.angle = Math.atan2(dy, dx);
+        });
+
+        // Mouse click to shoot
+        document.addEventListener('click', (e) => {
+            if (playerHealth <= 0) {
+                return; // Don't shoot if dead
+            }
+            
+            if (showUpgradeScreen) {
+                // Handle upgrade selection
+                const rect = canvas.getBoundingClientRect();
+                const clickX = e.clientX - rect.left;
+                const clickY = e.clientY - rect.top;
+                
+                // Check upgrade buttons
+                const buttonY = canvas.height / 2 + 40;
+                const buttonWidth = 180;
+                const buttonHeight = 60;
+                const spacing = 220;
+                
+                // Speed upgrade
+                if (clickX > 80 && clickX < 80 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletSpeed *= 1.5;
+                    showUpgradeScreen = false;
+                }
+                // Size upgrade
+                else if (clickX > 300 && clickX < 300 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletSize *= 1.5;
+                    showUpgradeScreen = false;
+                }
+                // Double bullets upgrade
+                else if (clickX > 520 && clickX < 520 + buttonWidth && clickY > buttonY && clickY < buttonY + buttonHeight) {
+                    weapon.bulletsPerShot *= 2;
+                    showUpgradeScreen = false;
+                }
+            } else {
+                // Shoot tomatoes
+                const shootX = player.x + Math.cos(player.angle) * 15;
+                const shootY = player.y + Math.sin(player.angle) * 15;
+                
+                if (weapon.bulletsPerShot === 1) {
+                    tomatoes.push(new Tomato(shootX, shootY, mouseX, mouseY));
+                } else {
+                    // Spread bullets in a cone
+                    const spread = 0.3; // radians
+                    for (let i = 0; i < weapon.bulletsPerShot; i++) {
+                        const offset = -spread * (weapon.bulletsPerShot - 1) / 2 + spread * i;
+                        const dx = mouseX - shootX;
+                        const dy = mouseY - shootY;
+                        const baseAngle = Math.atan2(dy, dx);
+                        const targetX = shootX + Math.cos(baseAngle + offset) * 1000;
+                        const targetY = shootY + Math.sin(baseAngle + offset) * 1000;
+                        tomatoes.push(new Tomato(shootX, shootY, targetX, targetY));
+                    }
+                }
+            }
+        });
+
+        // Update game
+        function update() {
+            // Skip updates if dead or upgrade screen is showing
+            if (playerHealth <= 0 || showUpgradeScreen) {
+                return;
+            }
+            
+            // Spawn cats periodically based on spawnRate
+            const now = Date.now();
+            if (now - lastSpawnTime > spawnRate && cats.length < catSpawnCap) {
+                spawnCat();
+                lastSpawnTime = now;
+            }
+            
+            // Update tomatoes
+            for (let i = tomatoes.length - 1; i >= 0; i--) {
+                tomatoes[i].update();
+
+                // Check collision with cats
+                for (let j = cats.length - 1; j >= 0; j--) {
+                    if (cats[j].isHitBy(tomatoes[i])) {
+                        cats[j].health--;
+                        
+                        // Create particles
+                        for (let k = 0; k < 5; k++) {
+                            particles.push(new Particle(tomatoes[i].x, tomatoes[i].y));
+                        }
+                        
+                        tomatoes.splice(i, 1);
+                        
+                        // Check if cat is dead
+                        if (cats[j].health <= 0) {
+                            totalKills++;
+                            score += cats[j].points;
+                            scoreDisplay.textContent = `Cats Shot: ${score}`;
+                            
+                            // Check if boss should spawn
+                            if (totalKills % 25 === 0 && !bossActive) {
+                                bossActive = true;
+                                cats.push(new Cat('small', true)); // Spawn boss
+                            }
+                            
+                            // Create bigger explosion
+                            for (let k = 0; k < 20; k++) {
+                                particles.push(new Particle(cats[j].x + cats[j].width / 2, cats[j].y + cats[j].height / 2));
+                            }
+                            
+                            if (cats[j].isBoss) {
+                                bossActive = false;
+                                showUpgradeScreen = true;
+                                // Double cat spawn cap on boss defeat
+                                catSpawnCap *= 2;
+                                // Increase difficulty
+                                difficulty += 0.2;
+                                // Increase spawn rate by 100% (halve the cooldown)
+                                spawnRate *= 0.5;
+                            }
+                            
+                            cats.splice(j, 1);
+                        }
+                        break;
+                    }
+                }
+
+                if (i < tomatoes.length && tomatoes[i].isOffScreen()) {
+                    tomatoes.splice(i, 1);
+                }
+            }
+
+            // Update cats
+            cats.forEach(cat => cat.update());
+
+            // Check cat attacks on player
+            cats.forEach(cat => {
+                if (cat.isAttacking) {
+                    // Shoot poop at player
+                    cat.shoot(player.x + player.width / 2, player.y + player.height / 2);
+                    
+                    const dx = (cat.x + cat.width / 2) - (player.x + player.width / 2);
+                    const dy = (cat.y + cat.height / 2) - (player.y + player.height / 2);
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+                    const minDistance = (cat.width + player.width) / 2;
+                    
+                    if (distance < minDistance && Date.now() - cat.lastDamageTime > 1000) {
+                        playerHealth -= cat.damage;
+                        cat.lastDamageTime = Date.now();
+                    }
+                }
+            });
+
+            // Update poops
+            for (let i = poops.length - 1; i >= 0; i--) {
+                poops[i].update();
+                
+                // Check collision with player
+                if (poops[i].hitsPlayer(player.x, player.y, player.width, player.height)) {
+                    playerHealth -= 1;
+                    poops.splice(i, 1);
+                } else if (poops[i].isOffScreen()) {
+                    poops.splice(i, 1);
+                }
+            }
+
+            // Update particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                if (particles[i].lifetime <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        // Draw game
+        function draw() {
+            // Check if player is dead
+            if (playerHealth <= 0) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 50px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 40);
+                
+                ctx.font = '30px Arial';
+                ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 40);
+                
+                ctx.font = '20px Arial';
+                ctx.fillText('Refresh page to play again', canvas.width / 2, canvas.height / 2 + 100);
+                return;
+            }
+            
+            // Background
+            ctx.fillStyle = 'rgba(135, 206, 235, 0.8)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Ground
+            ctx.fillStyle = '#228B22';
+            ctx.fillRect(0, canvas.height - 30, canvas.width, 30);
+
+            // Draw cats
+            cats.forEach(cat => cat.draw());
+
+            // Draw tomatoes
+            tomatoes.forEach(tomato => tomato.draw());
+
+            // Draw poops
+            poops.forEach(poop => poop.draw());
+
+            // Draw particles
+            particles.forEach(particle => particle.draw());
+
+            // Draw player cannon
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            
+            // Cannon base
+            ctx.fillStyle = '#333';
+            ctx.beginPath();
+            ctx.arc(0, 0, 10, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Cannon barrel
+            ctx.strokeStyle = '#555';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(player.angle) * 20, Math.sin(player.angle) * 20);
+            ctx.stroke();
+
+            // Barrel end
+            ctx.fillStyle = '#666';
+            ctx.beginPath();
+            ctx.arc(Math.cos(player.angle) * 20, Math.sin(player.angle) * 20, 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+
+            // Draw player health bar
+            const healthBarWidth = 200;
+            const healthBarHeight = 20;
+            const healthBarX = canvas.width - healthBarWidth - 20;
+            const healthBarY = canvas.height - 50;
+            
+            // Health bar background
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillRect(healthBarX, healthBarY, healthBarWidth, healthBarHeight);
+            
+            // Health bar border
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(healthBarX, healthBarY, healthBarWidth, healthBarHeight);
+            
+            // Health bar fill
+            const healthPercent = Math.max(0, playerHealth / maxPlayerHealth);
+            ctx.fillStyle = healthPercent > 0.5 ? '#00FF00' : (healthPercent > 0.25 ? '#FFFF00' : '#FF0000');
+            ctx.fillRect(healthBarX, healthBarY, healthBarWidth * healthPercent, healthBarHeight);
+            
+            // Health text
+            ctx.fillStyle = 'white';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(`HP: ${Math.max(0, playerHealth)}/${maxPlayerHealth}`, healthBarX + healthBarWidth / 2, healthBarY + 15);
+
+            // Draw difficulty level
+            ctx.fillStyle = 'rgba(255, 255, 0, 0.8)';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'left';
+            ctx.fillText(`DIFFICULTY: ${difficulty.toFixed(1)}x`, 20, 40);
+
+            // Draw upgrade screen if active
+            if (showUpgradeScreen) {
+                // Semi-transparent overlay
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                // Title
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 40px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('BOSS DEFEATED!', canvas.width / 2, 80);
+                ctx.fillText('Choose an Upgrade:', canvas.width / 2, 140);
+                
+                // Draw upgrade buttons
+                const buttonY = canvas.height / 2 + 40;
+                const buttonWidth = 180;
+                const buttonHeight = 60;
+                
+                // Speed upgrade button
+                ctx.fillStyle = '#FF6B6B';
+                ctx.fillRect(80, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(80, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚡ SPEED', 170, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('+50% Speed', 170, buttonY + 45);
+                
+                // Size upgrade button
+                ctx.fillStyle = '#4ECDC4';
+                ctx.fillRect(300, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(300, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('⭕ SIZE', 390, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('+50% Size', 390, buttonY + 45);
+                
+                // Double bullets button
+                ctx.fillStyle = '#95E1D3';
+                ctx.fillRect(520, buttonY, buttonWidth, buttonHeight);
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(520, buttonY, buttonWidth, buttonHeight);
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('X2 BULLETS', 610, buttonY + 20);
+                ctx.font = '12px Arial';
+                ctx.fillText('Dual Shot', 610, buttonY + 45);
+            }
+        }
+
+        // Game loop
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        gameLoop();
+    </script>
+</body>
+</html>
